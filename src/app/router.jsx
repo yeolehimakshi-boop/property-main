@@ -34,6 +34,7 @@ export const router = createBrowserRouter([
       { path: '/about', element: <AboutPage /> },
       { path: '/services', element: <ServicesPage /> },
       { path: '/contact', element: <ContactPage /> },
+      { path: '/login', element: <Navigate to="/admin/login" replace /> },
       { path: '*', element: <NotFoundPage /> },
     ],
   },
