@@ -1,0 +1,98 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Prefer Firebase custom claim `admin: true` set via Admin SDK.
+    // Fallback allowlist doc check supports projects using `admins/{uid}`.
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    function isPublicProperty(data) {
+      return data.visibility == 'published'
+        && data.status in ['available', 'under_offer', 'sold', 'rented'];
+    }
+
+    function isValidInquiryCreate(data) {
+      return data.keys().hasOnly([
+          'propertyId',
+          'propertyTitleSnapshot',
+          'customer',
+          'message',
+          'preferredContactMethod',
+          'status',
+          'priority',
+          'assignedTo',
+          'internalNotes',
+          'lastContactedAt',
+          'source',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.customer is map
+        && data.customer.name is string
+        && data.customer.name.size() >= 2
+        && data.customer.name.size() <= 120
+        && data.customer.email is string
+        && data.customer.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.customer.phone is string
+        && data.customer.phone.size() >= 8
+        && data.customer.phone.size() <= 20
+        && data.message is string
+        && data.message.size() >= 10
+        && data.message.size() <= 2000
+        && data.preferredContactMethod in ['phone', 'email', 'whatsapp']
+        && data.status == 'new'
+        && data.priority == 'normal'
+        && data.assignedTo == null
+        && data.internalNotes is list
+        && data.internalNotes.size() == 0
+        && data.lastContactedAt == null
+        && data.source in ['property_detail', 'contact_page']
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    // Properties: public reads only published, non-archived listings.
+    match /properties/{propertyId} {
+      allow read: if isAdmin() || isPublicProperty(resource.data);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Inquiries: visitors may submit validated new inquiries only.
+    // Reading, updating and deleting inquiries is strictly admin-only.
+    // For high-traffic production, route creation through a rate-limited callable Cloud Function.
+    match /inquiries/{inquiryId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isValidInquiryCreate(request.resource.data);
+    }
+
+    // Admin allowlist: never writable from client SDKs. Provision via Admin SDK / Console.
+    match /admins/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid || isAdmin();
+      allow write: if false;
+    }
+
+    // Public business profile settings (name, contact phone, email, address, hours).
+    match /businessSettings/public {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
